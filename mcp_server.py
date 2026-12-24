@@ -514,6 +514,7 @@ async def generate_speech(
     description=(
         "文生音乐 / text2music：`prompt` = 风格描述（曲风/氛围/乐器/曲速，必填），"
         "`lyrics` = 歌词（可带 [Verse]/[Chorus] 结构标签；留空 = 纯音乐 BGM）。"
+        "`reference_audio` = 参考音频（仅 ace-step）：按参考音色/封面风格生成，传了自动换档到 -ref 档。"
         "ace-step-1.5-turbo 出 mp3（duration 精确秒数）、yue2-3b 出 flac（max_duration 上限，实际时长按歌词自定）。"
         "默认同步返回 url；整曲生成较慢，建议 background=\"pending\" 异步再查 get_task。"
         "各字段生效性查 get_tool_info。"
@@ -539,6 +540,11 @@ async def generate_music_tool(
         None,
         description="时长上限（秒，仅 yue2：实际时长由模型按歌词结构自定）。",
     ),
+    reference_audio: str | None = Field(
+        None,
+        description="参考音频（单张，仅 ace-step）：按参考音色/封面风格生成（不是按参考曲谱翻唱）；"
+                    "传了自动换档到 ace-step-1.5-turbo-ref，yue2-3b 不支持；支持 base64/dataURL/http(s)/本地路径。",
+    ),
     bpm: int | None = Field(None, description="曲速 BPM（40–240；仅 ace-step）"),
     language: str = Field("", description="歌词语言提示（仅 ace-step，如 en / zh）"),
     seed: int | None = None,
@@ -556,6 +562,7 @@ async def generate_music_tool(
         model=model or None,
         duration=duration,
         max_duration=max_duration,
+        reference_audio=reference_audio or None,
         bpm=bpm,
         language=language or None,
         seed=seed,

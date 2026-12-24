@@ -353,7 +353,8 @@ curl -X POST http://127.0.0.1:8188/v1/images/remove-background \
 | `prompt` | string | **风格/氛围描述**（必填）：曲风 / 情绪 / 乐器 / 人声 / 曲速，如「轻快励志流行摇滚，120 BPM，阳光热血」 |
 | `tags` | string? | `prompt` 的别名（ACE-Step 节点输入名），二者二选一 |
 | `lyrics` | string? | 歌词，可带 `[Verse]` / `[Chorus]` / `[Bridge]` / `[Outro]` 结构标签；**留空 = 纯音乐**（instrumental） |
-| `model` | string? | 默认 `ace-step-1.5-turbo`；另一个档 `yue2-3b` |
+| `reference_audio` | string? | **参考音频（仅 ace-step）**：单张音频（base64 / dataURL / http(s) / 本地路径）。按参考音色/封面风格生成，**不是按参考曲谱翻唱**；传了自动换档到 `ace-step-1.5-turbo-ref` 执行，`yue2-3b` 不支持（传了 400） |
+| `model` | string? | 默认 `ace-step-1.5-turbo`；另一个档 `yue2-3b`（参考音频档 `ace-step-1.5-turbo-ref` 一般不直接点名，靠 `reference_audio` 换档） |
 | `duration` | int? | 目标时长秒数（仅 ace-step，1–240：精确生成这么长） |
 | `max_duration` | float? | 时长上限秒数（仅 yue2，4–900：实际时长由模型按歌词结构自定） |
 | `mode` | string? | 作曲模式（仅 yue2）：`full`（默认，旋律+和声）/ `melody`（仅旋律，适合翻唱） |
@@ -365,7 +366,7 @@ curl -X POST http://127.0.0.1:8188/v1/images/remove-background \
 | `n` | int? | 生成条数（串行多次提交，种子递增） |
 | `background` / `async` | ? | 异步触发，与音频档同契约 |
 
-**模型选择**：`ace-step-1.5-turbo` 快（4 分钟歌几分钟出片，mp3 V0）；`yue2-3b` 先生成 ABC 乐谱再整曲渲染，质感更完整但慢得多（3 分钟歌 ≈ 10+ 分钟，建议 `background="pending"`）。
+**模型选择**：`ace-step-1.5-turbo` 快（4 分钟歌几分钟出片，mp3 V0）；`yue2-3b` 先生成 ABC 乐谱再整曲渲染，质感更完整但慢得多（3 分钟歌 ≈ 10+ 分钟，建议 `background="pending"`）。`ace-step-1.5-turbo-ref` 与 turbo 同骨架，只多一条参考链（`LoadAudio → VAEEncodeAudio → ReferenceTimbreAudio` 挂 conditioning），并固定关掉 `generate_audio_codes`（官方节点要求：给参考时 LLM 造的 audio codes 与参考 latents 冲突）；直接点名它但不传 `reference_audio` 时网关会剪掉参考链、退化为纯文生（可用但不如 turbo 档干净）。
 
 ```bash
 curl -X POST http://host:8188/v1/audio/music -H "Content-Type: application/json" -d '{
@@ -435,7 +436,8 @@ curl -X POST http://host:8188/v1/audio/music -H "Content-Type: application/json"
 | `minimax-h3-lift` | video | text-to-video / first-last-frame | base 骨架 + SelfLift 一体化精修（8 步 turbo）：`size` 就是输出尺寸（默认 1344x768），内部先按 `lowres_scale`（默认 0.75）跑低分前缀、再一次性升采样到全分辨率，NFE 与普通 8 步档相同、构图零重掷；`first_frame` / `last_frame` 传 0 / 1 / 2 张 = 文生 / 首帧 / 首尾帧（按画布 cover 裁剪）；`sampler_name` 必须 `euler` |
 | `minimax-h3-lift-edit` | video | text-to-video / reference-to-video | 同上，改用 edit 骨架（ref2va 参考条件 + VPack）；参考槽全套 6 图 + 3 视频 + 3 音频，按请求实际提供的数量裁剪 |
 | **`qwen3-tts-voice-design`** | audio | text-to-speech | Qwen3-TTS 1.7B VoiceDesign：文本转语音 + 音色设计（见 [5.3 音频生成](#53-音频生成tts--音色设计)）。端点 `POST /v1/audio/speech`；依赖 custom node TTS-Audio-Suite |
-| **`ace-step-1.5-turbo`** | music | text-to-music | ACE-Step 1.5 Turbo 4B：文生音乐（见 [5.3b 音乐生成](#53b-音乐生成text2music)）。`prompt`=风格描述、`lyrics`=歌词（空=纯音乐）、`duration`=精确秒数；端点 `POST /v1/audio/music`，产物 mp3(V0)；comfy-core 内置节点，无第三方依赖 |
+| **`ace-step-1.5-turbo`** | music | text-to-music | ACE-Step 1.5 Turbo 4B：文生音乐（见 [5.3b 音乐生成](#53b-音乐生成text2music)）。`prompt`=风格描述、`lyrics`=歌词（空=纯音乐）、`duration`=精确秒数；端点 `POST /v1/audio/music`，产物 mp3(V0)；comfy-core 内置节点，无第三方依赖。带 `reference_audio` 时自动换档到 `ace-step-1.5-turbo-ref` |
+| **`ace-step-1.5-turbo-ref`** | music | text-to-music, audio-to-music | ACE-Step 1.5 Turbo 参考音频档：`reference_audio`（单张）经 VAE 编码挂 conditioning（`ReferenceTimbreAudio`），按参考音色/封面风格生成；`generate_audio_codes` 固定关。直接点名一般不必要，靠 `reference_audio` 换档；不传参考时网关剪掉参考链退化为纯文生 |
 | **`yue2-3b`** | music | text-to-music | YuE2 3B：文生音乐（ABC 规划 + 整曲渲染，见 [5.3b](#53b-音乐生成text2music)）。实际时长按歌词自定（`max_duration` 上限）；产物 flac；整曲较慢建议异步 |
 
 > 完整别名与绑定关系见 `models.yaml`；模型清单与用途对照也见 [README.md](README.md#内置模型)。
@@ -522,7 +524,7 @@ curl -X POST http://host:8188/v1/audio/music -H "Content-Type: application/json"
 | `generate_image` | 文生图；支持 `negative_prompt`/`seed`/`size`/`steps`/`cfg`/`workflow_overrides`(JSON 字符串)/`filename_prefix`/`mode`；返回 OpenAI 风格响应（含 `seed` 回显，url 已绝对化）；视频模型自动转视频链路。**编辑图片不要用本工具**（用 `edit_image` / `remove_background`） |
 | `edit_image` | 编辑已有图片（独立工具）：`prompt` + `image`（路径/URL/dataURL/base64）；`model` 默认 `flux2-klein-image-edit-turbo`（语义改写）；**多图参考**传 `reference_images`（klein 4 槽 / qwen 6 槽）；传文生图/视频模型会被 400 拒绝并列出可用编辑模型 |
 | `generate_speech` | 文本转语音 / 音色设计：`input`（要朗读的文本）+ `instructions`（音色描述，不给用模板内置描述）；参数 `model`(默认 `qwen3-tts-voice-design`)/`voice`/`language`/`seed`/`response_format`(交付形态，非编码)/`filename_prefix`/`background`；返回 `{created, data:[{url}], seed, task_id}` |
-| `generate_music` | 文生音乐 / text2music：`prompt`（风格描述，必填）+ `lyrics`（歌词，留空 = 纯音乐）；参数 `model`(默认 `ace-step-1.5-turbo`，另有 `yue2-3b`)/`duration`(ace-step 精确秒数)/`max_duration`(yue2 上限)/`bpm`/`language`/`seed`/`response_format`/`filename_prefix`/`background`；整曲较慢，建议异步；返回 `{created, data:[{url}], seed, task_id}` |
+| `generate_music` | 文生音乐 / text2music：`prompt`（风格描述，必填）+ `lyrics`（歌词，留空 = 纯音乐）+ `reference_audio`（仅 ace-step：参考音色/封面风格，传了自动换档到 `-ref` 档）；参数 `model`(默认 `ace-step-1.5-turbo`，另有 `yue2-3b`)/`duration`(ace-step 精确秒数)/`max_duration`(yue2 上限)/`bpm`/`language`/`seed`/`response_format`/`filename_prefix`/`background`；整曲较慢，建议异步；返回 `{created, data:[{url}], seed, task_id}` |
 | `generate_video` | 文生视频 / 首尾帧生视频 / 参考生视频；参数 `prompt`/`model`(默认 `minimax-h3`)/`duration`/`fps`/`size`/`seed`/`negative_prompt`/`first_frame`/`last_frame`/`reference_images|videos|audios`（按模型槽位生效，帧与参考可同传）/`steps`/`attention`/`output_size`（`size` 同义，仅 lift）/`scale`（已下线，传了 400）/`vpack_ratio`（仅 edit 两支）/`highres_tiling`（仅 lift 两支）/`video_shift`（H3 四支，不传按 turbo 自动选 12 或 6）/`filename_prefix`/`response_format`/`background`；`background:"pending"` 异步，再查 `get_task` |
 | `remove_background` | 图片去背景（BiRefNet，独立工具，无需提示词）；参数 `image`(本地路径/URL/dataURL/base64)、`response_format`(默认 url)、`filename_prefix`。**推荐改用 `process_image(action="remove_background")`** |
 | `process_image` | 图像处理统一入口，按 `action` 分发：`upscale`=SeedVR2 7B Int8 放大（`multiplier` 1-8 默认 4，`color_correction` none/lab/wavelet/adain）；`remove_background`=BiRefNet 去背景；`segment`=SAM3 文本提示抠图（需 `prompt`=目标描述，`threshold` 默认 0.5）；通用参数 `image` / `response_format` / `filename_prefix` |

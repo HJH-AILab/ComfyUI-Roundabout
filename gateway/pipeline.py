@@ -1019,6 +1019,19 @@ async def generate_music(
             "Use /v1/audio/music with a music model.",
             param="model",
         )
+    # ---- 自动换档：声明了 route 的模型（如 ace-step-1.5-turbo）在请求携带
+    # `reference_audio` 时整体换到目标档（-ref），槽位校验 / 默认值按目标档执行。
+    spec = registry.apply_route(spec, req)
+    # 参考音频：只有声明了 audios 参考槽的模型收；无槽模型传了 400 + 指路，不静默丢弃
+    # （generate_audio_codes 等联动都在目标档模板里，无槽时接线阶段无处可挂）。
+    if getattr(req, "reference_audio", None) and not ((spec.references or {}).get("audios") or []):
+        alts = [s.name for s in registry.all()
+                if s.is_music and (s.references or {}).get("audios")]
+        hint = f" Models with a reference-audio slot: {', '.join(alts)}." if alts else ""
+        raise APIError(
+            f"Model `{spec.name}` does not accept `reference_audio`.{hint}",
+            param="reference_audio",
+        )
     n = _validate_n(req.n)
     response_format = (req.response_format or "url").lower()
     if response_format not in AUDIO_DELIVERY_FORMATS:
@@ -1057,7 +1070,7 @@ async def generate_music(
         used_seeds.append(values["seed"])
         rendered_part, _, _ = await _run_once(
             spec, values, req.workflow_overrides, client, timeout,
-            f"{request_id}-{i}", req_refs=None, on_submit=on_submit,
+            f"{request_id}-{i}", req_refs=req, on_submit=on_submit,
         )
         rendered += rendered_part
 
@@ -1106,7 +1119,7 @@ async def _run_once(
     client: ComfyClient,
     timeout: float,
     trace: str,
-    req_refs: ImageGenerationRequest | VideoGenerationRequest | None = None,
+    req_refs: ImageGenerationRequest | VideoGenerationRequest | MusicGenerationRequest | None = None,
     on_submit: Any | None = None,
 ) -> tuple[list[RenderedImage], list[dict[str, Any]], str | None]:
     workflow = build_workflow(spec, values, overrides)
@@ -1200,7 +1213,7 @@ def _slot_values(spec: ModelSpec, req: ImageGenerationRequest | VideoGenerationR
 def _prune_unused_references(
     wf: dict[str, Any],
     spec: ModelSpec,
-    req: ImageGenerationRequest | VideoGenerationRequest,
+    req: ImageGenerationRequest | VideoGenerationRequest | MusicGenerationRequest,
 ) -> int:
     """按请求实际提供的参考资源数量，删除工作流 JSON 副本中多余的参考槽。
 
@@ -1293,19 +1306,56 @@ def _prune_unused_references(
             _drop(REF_VIDEO_AUDIO_KEY_FMT.format(i), str(nid))
 
     auds = getattr(req, "reference_audios", None) or []
+    # 音乐档的单值 `reference_audio` 同样归一化（与 _wire_references 同一口径，
+    # 否则带参考的请求会被剪枝误判为未提供而删掉 loader）。
+    single = getattr(req, "reference_audio", None)
+    if single and not auds:
+        auds = [single]
     for i, nid in enumerate(ref.get("audios", [])):
         if str(nid) in protected:
             continue
         if i >= len(auds):
             _drop(ref_key(ref, "audios", i), str(nid))
+            # 无聚合节点的链式参考（ACE-Step 参考链）：删 loader 后还要删独占
+            # 下游（slots.nodes，如 VAEEncodeAudio / ReferenceTimbreAudio）——
+            # 否则 KSampler 的 positive 悬空。聚合式模型的 slots 为空，本段无副作用。
+            if i < len(slots):
+                for extra in slots[i].get("nodes") or []:
+                    if wf.pop(str(extra), None) is not None:
+                        removed += 1
+            # 链式参考删掉后，KSampler 正向仍指向已删的 ReferenceTimbreAudio ——
+            # 复位到 conditioning 源头直连（同「未提供时退化为纯文生」语义）。
+            # 聚合式模型无此段（slots.nodes 为空、positive 不经过链路），不受影响。
+            if not agg:
+                _rewire_dangling_positive(wf)
 
     return removed
+
+
+def _rewire_dangling_positive(wf: dict[str, Any]) -> None:
+    """链式参考剪枝后，把 positive 悬空的 KSampler 正向改回 conditioning 源头。
+
+    源头取自负向链：负向经 ConditioningZeroOut（47.conditioning = ["94", 0]），
+    其 conditioning 源就是正向应直连的编码节点。找不到源头就保持原样 ——
+    提交时 ComfyUI 的报错仍可定位，不猜测。"""
+    for node in wf.values():
+        if not isinstance(node, dict) or node.get("class_type") != "KSampler":
+            continue
+        pos = (node.get("inputs") or {}).get("positive")
+        if not (isinstance(pos, list) and pos and str(pos[0]) not in wf):
+            continue
+        neg = (node.get("inputs") or {}).get("negative")
+        if isinstance(neg, list) and neg and str(neg[0]) in wf:
+            src = (wf[str(neg[0])].get("inputs") or {}).get("conditioning")
+            if isinstance(src, list) and src and str(src[0]) in wf:
+                node["inputs"]["positive"] = list(src)
+                log.info("pruned chain: KSampler positive rewired to conditioning source %s", src[0])
 
 
 async def _wire_references(
     wf: dict[str, Any],
     spec: ModelSpec,
-    req: ImageGenerationRequest | VideoGenerationRequest,
+    req: ImageGenerationRequest | VideoGenerationRequest | MusicGenerationRequest,
     client: ComfyClient,
     trace: str,
 ) -> list[dict[str, Any]]:
@@ -1354,11 +1404,16 @@ async def _wire_references(
             node.setdefault("inputs", {})[widget["video"]] = node_value
 
     # ---- 参考音频：LoadAudio.inputs.audio ----
+    # 音乐档的单值 `reference_audio`（ACE-Step 参考档）与视频档的
+    # `reference_audios` 列表共用这条接线：单值归一化成长度 1 的列表。
     auds = getattr(req, "reference_audios", None) or []
+    single = getattr(req, "reference_audio", None)
+    if single and not auds:
+        auds = [single]
     for i, nid in enumerate(ref.get("audios", [])):
         if i >= len(auds):
             break
-        node_value, _ = await _stage_ref(str(auds[i]), "audio", "reference_audios", client, trace, i)
+        node_value, _ = await _stage_ref(str(auds[i]), "audio", "reference_audio", client, trace, i)
         node = wf.get(str(nid))
         if isinstance(node, dict):
             node.setdefault("inputs", {})[widget["audio"]] = node_value

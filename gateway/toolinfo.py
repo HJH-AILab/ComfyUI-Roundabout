@@ -210,6 +210,13 @@ def _applies(spec, name: str) -> tuple[bool, str | None]:
         if spec.is_video:
             return False, "model has no latent-lift stage: its output size IS `size`"
         return False, "video-only (lift stage)"
+    if name == "reference_audio" and spec.is_music:
+        # 音乐档单值参考音频（ACE-Step 参考链）：只看 audios 槽是否存在。
+        # 声明了 route 的生成档（ace-step-1.5-turbo）由下面 _model_entry 的 route
+        # 逻辑补 applies + routed_to —— 本分支返回 False 时别在这里写死原因。
+        if (spec.references or {}).get("audios"):
+            return True, None
+        return False, "model declares no audio reference slot"
     if name in ("reference_images", "reference_videos", "reference_audios"):
         ref = spec.references or {}
         if name == "reference_images":
@@ -410,7 +417,7 @@ def _surface() -> dict[str, Any]:
         "music": {
             "endpoint": "POST /v1/audio/music",
             "response_format": ["b64_json", "url", "file", "path"],
-            "note": "`prompt`/`tags` = 风格描述（必填），`lyrics` = 歌词（留空 = 纯音乐）。`response_format` 是交付形态不是音频编码；编码由工作流的 SaveAudio 节点决定（ace-step 档 mp3 / yue2 档 flac）。ace-step 的 `duration` 是精确目标秒数，yue2 的 `max_duration` 只是上限（实际时长由模型按歌词自定）",
+            "note": "`prompt`/`tags` = 风格描述（必填），`lyrics` = 歌词（留空 = 纯音乐）。`reference_audio`（仅 ace-step）= 参考音频：按参考音色/封面风格生成、不是按参考曲谱翻唱；传了自动换档到 ace-step-1.5-turbo-ref，yue2-3b 不支持。`response_format` 是交付形态不是音频编码；编码由工作流的 SaveAudio 节点决定（ace-step 档 mp3 / yue2 档 flac）。ace-step 的 `duration` 是精确目标秒数，yue2 的 `max_duration` 只是上限（实际时长由模型按歌词自定）",
         },
     }
 

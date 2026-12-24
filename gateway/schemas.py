@@ -380,11 +380,15 @@ class MusicGenerationRequest(BaseModel):
 
     model_config = ConfigDict(extra="allow", protected_namespaces=())
 
-    model: str | None = Field(None, description="映射到某个 ComfyUI 音乐 workflow 模板（如 ace-step-1.5-turbo / yue2-3b）")
+    model: str | None = Field(None, description="映射到某个 ComfyUI 音乐 workflow 模板（如 ace-step-1.5-turbo / ace-step-1.5-turbo-ref / yue2-3b）")
     # ---------- 文本落点 ----------
     prompt: str | None = Field(None, description="风格/氛围/乐器/曲速描述（ACE-Step 的 tags、YuE2 的 style）")
     tags: str | None = Field(None, description="`prompt` 的别名（ACE-Step 节点输入名），二选一")
     lyrics: str | None = Field(None, description="歌词，可带 [Verse]/[Chorus]/[Bridge] 结构标签；留空 = 纯音乐")
+    # 参考音频（仅声明音频参考槽的模型，如 ace-step-1.5-turbo-ref）：音色/封面风格参考，
+    # 不是「按参考曲谱翻唱」。在声明 route 的生成档上（如 ace-step-1.5-turbo）传了自动
+    # 换档到参考档执行；不声明槽的模型传了报 400。支持 base64/dataURL/http(s)/本地路径。
+    reference_audio: str | None = Field(None, description="参考音频（单张）：按参考音色/封面风格生成；ace-step-1.5-turbo 传了自动换档到 -ref 档，yue2-3b 不支持；支持 base64/http(s)/本地路径")
     # ---------- 结构 ----------
     duration: int | None = Field(None, ge=1, le=900, description="目标时长（秒，ACE-Step：精确生成这么长）；YuE2 忽略，用 max_duration")
     max_duration: float | None = Field(None, ge=1, le=900, description="时长上限（秒，YuE2：模型按歌词自定实际时长）；ACE-Step 忽略，用 duration")

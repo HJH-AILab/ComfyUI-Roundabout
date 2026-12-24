@@ -771,11 +771,13 @@ def _normalize_references(raw: dict[str, Any]) -> dict[str, Any]:
     可选的 `image_keys` / `video_keys` / `audio_keys` 逐槽覆盖聚合节点上的输入键名，
     用于聚合节点不收 ref_* 槽位的场景（见 `ref_key`）。
 
-    可选的 `slots`（与 `images` 等长）描述每个参考槽在「未提供」时要额外清理什么，
-    用于参考经各自独立链路接线的模型（Flux2/Klein 的 ReferenceLatent 链）：
+    可选的 `slots` 描述每个参考槽在「未提供」时要额外清理什么，用于参考经各自
+    独立链路接线的模型（Flux2/Klein 的 ReferenceLatent 链、ACE-Step 的音频参考链）：
       - `nodes`: 该槽独占的下游节点（删槽时一并删）
       - `clear`: 删槽后要清空的 optional 输入键，形如 `节点id.输入键`
                 （如 `RLN2.latent` —— ReferenceLatent 的 latent 是可选的，留空即直通）
+    长度与哪一类槽对应：有 `images` 时对应 images（历史行为），否则对应 `audios`；
+    两类槽并存时 slots 只按 images 计（剪枝按 i 逐类取用，避免错位）。
     `aggregator` 只对「参考都挂在同一个聚合节点上」的模型有意义，可为空。
     """
     out: dict[str, Any] = {}
@@ -877,14 +879,19 @@ def _validate_references(spec: ModelSpec) -> None:
                     f"不是 VideoGenerationRequest 的字段"
                 )
 
-    # slots：逐槽的独占下游节点与删除后要清空的 optional 键
+    # slots：逐槽的独占下游节点与删除后要清空的 optional 键。
+    # 历史上只服务于 images（Flux2/Klein 的 ReferenceLatent 链），长度与 images
+    # 一一对应；现放宽为「按类别分别计数」：images 有槽时 slots 对应 images，
+    # 否则（无图槽的链式参考，如 ACE-Step 的音频参考链）对应 audios —— 剪枝时
+    # 各自按 i 取用，混用会错位，故两类槽同时存在时 slots 仍只按 images 计。
     slots = ref.get("slots") or []
     if slots:
-        n_img = len(ref.get("images", []))
-        if len(slots) != n_img:
+        slot_cat = "images" if ref.get("images") else "audios"
+        n_cat = len(ref.get(slot_cat, []))
+        if len(slots) != n_cat:
             raise RuntimeError(
                 f"model `{spec.name}`: references.slots 有 {len(slots)} 项，"
-                f"与 references.images 的 {n_img} 项对不上"
+                f"与 references.{slot_cat} 的 {n_cat} 项对不上"
             )
         for i, slot in enumerate(slots):
             for nid in slot.get("nodes") or []:

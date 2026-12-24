@@ -780,6 +780,11 @@ models:
     - text-to-music
     output_node: '107'
     timeout: 1800
+    # 带 `reference_audio`（参考音频）时整体换档到 -ref：1.5 的参考机制是
+    # `ReferenceTimbreAudio` 挂在 conditioning 上（不是初始 latent），纯文生模板
+    # 没有这条链路。换档后 generate_audio_codes 固定关（见 -ref 模板注释）。
+    route:
+      reference_audio: ace-step-1.5-turbo-ref
     params:
       bpm:
         type: int
@@ -854,6 +859,108 @@ models:
     - ace15-turbo
     - ace-step-1.5
     - text2music
+
+  # ===================== ACE-Step 1.5 参考音频档 =====================
+  # 由 audio_ace_step_music.json 派生（同骨架，只多一条参考链）：
+  #   LoadAudio(200) → VAEEncodeAudio(201, ace_1.5_vae) → ReferenceTimbreAudio(202)
+  #   94 的 conditioning 经 202 进 KSampler 正向；负向 47 仍直连 94（ConditioningZeroOut
+  #   后的零条件无参考信息，参考只挂正向 —— 与 1.0 m2m 的「正负同源编码」不同）。
+  # 官方节点 tooltip 明确：给参考音频时 `generate_audio_codes` 必须关（LLM 造的
+  # audio codes 与参考 latents 冲突），故模板里写死 false，不暴露成可调参数。
+  # 模型侧消费（comfy/model_base.py extra_conds）：取最后一条参考 latent 截断/补静默
+  # 到生成长度、置 is_covers、不再走 audio_codes —— 参考只影响音色/封面风格，
+  # 旋律与歌词仍由 tags/lyrics 决定（不是「按参考曲谱翻唱」）。
+  # 参考拓扑：单音频槽，**无聚合节点**（参考不挂在任何一个节点的输入键上，而是
+  # 独立链路喂给 202）；不提供时由网关剪枝删 200/201/202（slots.nodes 声明）。
+  ace-step-1.5-turbo-ref:
+    workflow: audio_ace_step_music_ref.json
+    description: "ACE-Step 1.5 Turbo 参考音频档 —— `reference_audio`（单张音频，base64/http(s)/本地路径）经 VAE 编码挂到 conditioning（ReferenceTimbreAudio），按参考音色/封面风格生成新曲；`prompt`(或 `tags`) = 风格描述（必填），`lyrics` = 歌词（留空 = 纯音乐），`duration` = 精确目标秒数（≤240）。`generate_audio_codes` 固定关（官方要求）。无参考时请用 ace-step-1.5-turbo。产物 mp3(V0)，默认 response_format=url"
+    mode: music
+    capabilities:
+    - text-to-music
+    - audio-to-music
+    output_node: '107'
+    timeout: 1800
+    references:
+      audios:
+      - '200'
+      slots:
+      - nodes:
+        - '201'
+        - '202'
+        clear: []
+    params:
+      bpm:
+        type: int
+        min: 40
+        max: 240
+        default: 120
+        bind: 94.inputs.bpm
+        description: "曲速（BPM）"
+      key_scale:
+        type: str
+        default: C major
+        bind: 94.inputs.keyscale
+        description: "调式（如 C major / E minor）"
+      timesignature:
+        type: str
+        default: "4"
+        bind: 94.inputs.timesignature
+        description: "拍号（4=4/4，3=3/4 …）"
+      language:
+        type: str
+        default: en
+        bind: 94.inputs.language
+        description: "歌词语言提示（en / zh / ja …）"
+      cfg_scale:
+        type: float
+        min: 1.0
+        max: 10.0
+        default: 2.0
+        bind: 94.inputs.cfg_scale
+        description: "编码器引导强度（风格/歌词跟随度）"
+      temperature:
+        type: float
+        min: 0.1
+        max: 2.0
+        default: 0.85
+        bind: 94.inputs.temperature
+        description: "编码器采样温度"
+      top_p:
+        type: float
+        min: 0.0
+        max: 1.0
+        default: 0.9
+        bind: 94.inputs.top_p
+        description: "核采样"
+      top_k:
+        type: int
+        min: 0
+        max: 1000
+        default: 0
+        bind: 94.inputs.top_k
+        description: "Top-K（0 = 关）"
+      min_p:
+        type: float
+        min: 0.0
+        max: 1.0
+        default: 0
+        bind: 94.inputs.min_p
+        description: "Min-P 采样"
+    bindings:
+      prompt: 94.inputs.tags
+      lyrics: 94.inputs.lyrics
+      duration: [94.inputs.duration, 98.inputs.seconds]
+      steps: 3.inputs.steps
+      cfg: 3.inputs.cfg
+      sampler_name: 3.inputs.sampler_name
+      scheduler: 3.inputs.scheduler
+      seed: [3.inputs.seed, 94.inputs.seed]
+      filename_prefix: 107.inputs.filename_prefix
+    aliases:
+    - ace-step-ref
+    - ace15-turbo-ref
+    - ace-step-1.5-ref
   yue2-3b:
     workflow: audio_yue2_text2music.json
     description: "YuE2 3B —— text2music（ABC 规划 + 整曲生成）：`prompt`(或 `style`) = 风格描述（必填），`lyrics` = 歌词（带 [Verse]/[Chorus] 结构标签；留空 = 纯音乐）。实际时长由模型按歌词结构自定（`max_duration` 只是上限）。comfy-core 内置节点（YuE2GenerateABC / YuE2GenerateMusic）；权重 yue2_3b_int8_convrot。产物 flac，默认 response_format=url。整曲较慢（3 分钟歌 ≈ 10+ 分钟），建议 background=pending"
